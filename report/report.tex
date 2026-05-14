@@ -1,0 +1,509 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{titlesec}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\lstdefinestyle{sqlstyle}{
+    language=SQL,
+    basicstyle=\ttfamily\small,
+    keywordstyle=\color{blue}\bfseries,
+    commentstyle=\color{gray},
+    stringstyle=\color{teal},
+    breaklines=true,
+    frame=single,
+    columns=fullflexible,
+    showstringspaces=false
+}
+
+\titleformat{\section}{\large\bfseries}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.7em}{}
+\setlist[itemize]{noitemsep, topsep=3pt}
+\setlist[enumerate]{noitemsep, topsep=3pt}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{2.2cm}
+    {\Huge\bfseries Safini\par}
+    \vspace{0.4cm}
+    {\Large DBMS Final Project Report\par}
+    \vspace{2.2cm}
+    {\large Asylbek Zhunusov\par}
+    \vspace{0.4cm}
+    {\large University of Central Asia\par}
+    \vspace{0.4cm}
+    {\large COMP 2006 N: Database Management Systems\par}
+    \vspace{0.4cm}
+    {\large Dr. Nurlan Shaidullaev\par}
+    \vspace{0.4cm}
+    {\large May 14, 2026\par}
+    \vfill
+    {\large PostgreSQL 15 or later\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Problem Description and Scope}
+
+Safini is a PostgreSQL-backed family task and screen-time reward database. I have been
+working on this project for approximately two months with support from Safini AI, the
+startup where I am involved. The database requirements and domain assumptions were
+discussed with the backend and data manager, but I implemented the database design,
+SQL scripts, and testing myself. In the original Safini system, the tables were created
+through Python-style migration files and hosted in Supabase. For this DBMS final
+project, I rewrote that migration-based structure into clean, pure PostgreSQL scripts
+that can be restored and tested independently.
+
+The system supports parents who want to assign useful daily tasks to children, review
+completion proof, award coins and experience points, and convert earned rewards into
+controlled application time. The domain combines habit tracking, parental approval,
+virtual rewards, app usage limits, and lightweight AI conversation history.
+
+The project focuses on the database layer rather than a frontend. The database stores
+families, parent profiles, children, task catalogs, customized task templates, task
+instances, reviews, app rules, usage events, avatar inventory, coin ledger entries,
+AI conversations, and messages. The schema enforces foreign keys, primary keys,
+unique constraints, check constraints, and lookup-like status rules. It also includes
+a many-to-many relationship between children and avatar items through
+\texttt{child\_avatar\_inventory}, and a self-referencing relationship on
+\texttt{task\_templates.parent\_template\_id} to model customized task templates
+derived from earlier templates.
+
+The implemented SQL package includes schema creation, constraints, indexes, realistic
+seed data, views, demonstration queries, roles, and a transaction block. The scripts
+were tested on a fresh PostgreSQL database and then restored through a \texttt{pg\_dump}
+workflow.
+
+\section{Entity Relationship Diagram}
+
+The ER diagram was created as an image file named \texttt{ERD.png}. It shows the main
+entities, primary keys, foreign keys, and relationship cardinalities.
+
+\begin{figure}[h!]
+    \centering
+    \IfFileExists{ERD.png}{
+        \includegraphics[width=\textwidth,height=0.72\textheight,keepaspectratio]{ERD.png}
+    }{
+        \fbox{\parbox{0.85\textwidth}{ERD image file \texttt{ERD.png} was not found in the report directory.}}
+    }
+    \caption{Safini ER diagram}
+\end{figure}
+
+\newpage
+\section{Relational Schema}
+
+All tables use PostgreSQL-compatible data types. UUID values are used for most
+entity identifiers because application users, children, task instances, ledger
+entries, and messages can be created independently by application services.
+
+\begin{longtable}{p{0.2\textwidth}p{0.5\textwidth}p{0.22\textwidth}}
+\toprule
+\textbf{Table} & \textbf{Attributes} & \textbf{Main Constraints} \\
+\midrule
+\endhead
+
+\texttt{profiles} &
+\texttt{user\_id uuid}, \texttt{email varchar}, \texttt{display\_name varchar},
+\texttt{avatar\_url text}, \texttt{bio text}, \texttt{timezone varchar},
+\texttt{created\_at timestamptz}, \texttt{updated\_at timestamptz} &
+Primary key: \texttt{user\_id}; email format check added in constraints script. \\
+
+\texttt{families} &
+\texttt{id uuid}, \texttt{owner\_user\_id uuid}, \texttt{name varchar},
+\texttt{timezone varchar}, \texttt{parent\_invite\_code varchar},
+\texttt{parent\_invite\_expires\_at timestamptz}, timestamps &
+Primary key: \texttt{id}; unique \texttt{owner\_user\_id}; unique invite code;
+FK to \texttt{profiles}. \\
+
+\texttt{family\_parents} &
+\texttt{id uuid}, \texttt{family\_id uuid}, \texttt{user\_id uuid},
+\texttt{role varchar}, \texttt{created\_at timestamptz} &
+Primary key: \texttt{id}; unique \texttt{user\_id}; FK to \texttt{families};
+role check restricts role to \texttt{admin}. \\
+
+\texttt{children} &
+\texttt{id uuid}, \texttt{family\_id uuid}, \texttt{nickname varchar},
+\texttt{age integer}, \texttt{gender varchar}, \texttt{claimed\_by\_user\_id uuid},
+\texttt{invite\_code varchar}, \texttt{avatar\_state jsonb}, level and streak fields,
+timestamps &
+Primary key: \texttt{id}; FK to \texttt{families}; age check 0--18; unique claimed
+user and invite code; FK to \texttt{profiles} for claimed user. \\
+
+\texttt{app\_catalog} &
+\texttt{slug varchar}, \texttt{display\_name varchar}, defaults for daily limit,
+coin cost, reward minutes, status and timestamps &
+Primary key: \texttt{slug}; non-null defaults for app control settings. \\
+
+\texttt{app\_settings} &
+\texttt{key varchar}, \texttt{value text}, \texttt{description text},
+\texttt{updated\_at timestamptz} &
+Primary key: \texttt{key}. \\
+
+\texttt{child\_app\_rules} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{app\_slug varchar},
+\texttt{is\_enabled boolean}, daily limit, coin cost, reward minutes, timestamps &
+Primary key: \texttt{id}; FKs to \texttt{children} and \texttt{app\_catalog};
+unique child-app pair; non-negative checks. \\
+
+\texttt{child\_app\_usage} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{app\_slug varchar},
+\texttt{usage\_date date}, \texttt{used\_minutes integer}, \texttt{source varchar},
+\texttt{reported\_by\_user\_id uuid}, timestamps &
+Primary key: \texttt{id}; FKs to \texttt{children}, \texttt{app\_catalog}, and
+\texttt{profiles}; unique child-app-date; non-negative minutes. \\
+
+\texttt{app\_time\_grants} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{app\_slug varchar},
+\texttt{granted\_minutes integer}, \texttt{remaining\_minutes integer},
+\texttt{status varchar}, \texttt{granted\_by\_user\_id uuid}, \texttt{granted\_via varchar},
+\texttt{expires\_at timestamptz}, timestamps &
+Primary key: \texttt{id}; FKs to child, app, and granting profile; non-negative
+minute checks; status check. \\
+
+\texttt{task\_catalog\_items} &
+\texttt{id uuid}, \texttt{catalog\_key varchar}, task type, title, category,
+proof and verification modes, recurrence rule, default rewards, target fields,
+\texttt{metadata jsonb}, timestamps &
+Primary key: \texttt{id}; unique catalog key; non-negative default reward checks. \\
+
+\texttt{task\_templates} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{catalog\_item\_id uuid},
+\texttt{created\_by\_user\_id uuid}, \texttt{parent\_template\_id uuid}, source,
+task fields, reward fields, status, timestamps &
+Primary key: \texttt{id}; FKs to child, catalog item, creator profile, and parent
+template; self-reference supports recursive template chains; reward and status checks. \\
+
+\texttt{task\_instances} &
+\texttt{id uuid}, \texttt{template\_id uuid}, \texttt{child\_id uuid},
+\texttt{due\_on date}, \texttt{status varchar}, reward fields, progress and submission
+payloads, reviewer fields, completion timestamps &
+Primary key: \texttt{id}; FKs to template, child, reviewer profile; unique
+template-date pair; reward and status checks. \\
+
+\texttt{task\_reviews} &
+\texttt{id uuid}, \texttt{task\_instance\_id uuid}, \texttt{reviewer\_user\_id uuid},
+\texttt{decision varchar}, \texttt{note text}, \texttt{created\_at timestamptz} &
+Primary key: \texttt{id}; FKs to task instance and reviewer profile; decision check. \\
+
+\texttt{coin\_ledger\_entries} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{entry\_type varchar},
+\texttt{amount integer}, \texttt{balance\_after integer}, reference fields,
+description, creator, timestamp &
+Primary key: \texttt{id}; FKs to child and creator profile; balance non-negative;
+entry type check. \\
+
+\texttt{avatar\_items} &
+\texttt{id uuid}, \texttt{item\_key varchar}, name, description, slot, coin cost,
+rarity, metadata, active flag, timestamps &
+Primary key: \texttt{id}; unique item key; coin cost non-negative. \\
+
+\texttt{child\_avatar\_inventory} &
+\texttt{id uuid}, \texttt{child\_id uuid}, \texttt{avatar\_item\_id uuid},
+\texttt{source varchar}, \texttt{created\_at timestamptz} &
+Primary key: \texttt{id}; FKs to child and avatar item; unique child-item pair.
+This is a many-to-many junction table. \\
+
+\texttt{ai\_conversations} &
+\texttt{id uuid}, \texttt{family\_id uuid}, \texttt{child\_id uuid},
+\texttt{created\_by\_user\_id uuid}, surface, status, title, timestamps &
+Primary key: \texttt{id}; FKs to family, child, and creator profile; status check. \\
+
+\texttt{ai\_messages} &
+\texttt{id uuid}, \texttt{conversation\_id uuid}, role, content, safety outcome,
+prompt version, metadata, creator, timestamp &
+Primary key: \texttt{id}; FK to conversation and creator profile; role check. \\
+
+\texttt{waiting\_list} &
+\texttt{id uuid}, \texttt{email text}, \texttt{utm\_source text},
+\texttt{created\_at timestamptz} &
+Primary key: \texttt{id}; unique email. \\
+
+\bottomrule
+\end{longtable}
+
+\section{Normalization Analysis}
+
+The schema is designed to reach at least Third Normal Form (3NF). Most tables also
+satisfy BCNF because every meaningful functional dependency is determined by a
+candidate key.
+
+\begin{longtable}{p{0.24\textwidth}p{0.39\textwidth}p{0.27\textwidth}}
+\toprule
+\textbf{Table} & \textbf{Main Functional Dependencies} & \textbf{Normal Form Justification} \\
+\midrule
+\endhead
+\texttt{profiles} & \texttt{user\_id -> email, display\_name, avatar\_url, bio, timezone} &
+BCNF: all non-key attributes depend on the profile key. \\
+\texttt{families} & \texttt{id -> owner\_user\_id, name, timezone}; \texttt{owner\_user\_id -> id} &
+BCNF: both \texttt{id} and unique owner are candidate keys. \\
+\texttt{children} & \texttt{id -> family\_id, nickname, age, avatar\_state, level, xp, streaks} &
+3NF/BCNF: child facts depend only on child id; family details are stored separately. \\
+\texttt{task\_catalog\_items} & \texttt{id -> catalog fields}; \texttt{catalog\_key -> id} &
+BCNF: catalog key is unique and identifies catalog defaults. \\
+\texttt{task\_templates} & \texttt{id -> child, catalog item, source, task settings, rewards, status} &
+3NF: template-specific settings depend on template id; catalog defaults are not duplicated as authoritative data. \\
+\texttt{task\_instances} & \texttt{id -> template, child, due date, status, rewards, submission, review fields};
+\texttt{template\_id, due\_on -> id} &
+BCNF: task occurrence is identified by id and by template-date uniqueness. \\
+\texttt{task\_reviews} & \texttt{id -> task\_instance\_id, reviewer, decision, note} &
+BCNF: each review row represents one review event. \\
+\texttt{app\_catalog} & \texttt{slug -> display name, default limits and costs} &
+BCNF: slug is the natural key for an app. \\
+\texttt{child\_app\_rules} & \texttt{id -> child, app, limits}; \texttt{child\_id, app\_slug -> id} &
+BCNF: one rule per child-app pair. \\
+\texttt{child\_app\_usage} & \texttt{id -> child, app, date, minutes}; \texttt{child\_id, app\_slug, usage\_date -> id} &
+BCNF: daily usage is unique per child and app. \\
+\texttt{app\_time\_grants} & \texttt{id -> child, app, granted minutes, remaining minutes, status} &
+3NF/BCNF: grant state depends only on grant id. \\
+\texttt{coin\_ledger\_entries} & \texttt{id -> child, amount, balance, reference, creator, timestamp} &
+BCNF: immutable ledger entries avoid storing derived balances on children as authoritative history. \\
+\texttt{avatar\_items} & \texttt{id -> item fields}; \texttt{item\_key -> id} &
+BCNF: item key is a candidate key. \\
+\texttt{child\_avatar\_inventory} & \texttt{id -> child, item, source}; \texttt{child\_id, avatar\_item\_id -> id} &
+BCNF: resolves many-to-many without repeating child or item details. \\
+\texttt{ai\_conversations} & \texttt{id -> family, child, creator, surface, status, title} &
+BCNF: conversation facts depend on conversation id. \\
+\texttt{ai\_messages} & \texttt{id -> conversation, role, content, safety outcome, prompt version} &
+BCNF: message facts depend on message id. \\
+\bottomrule
+\end{longtable}
+
+The main decomposition decisions were to separate catalog defaults from per-child
+templates, separate task instances from reviews, and separate app catalog entries from
+child-specific rules and usage events. These choices prevent update anomalies such as
+renaming an app in many usage rows or changing a catalog task in every child template.
+
+\section{Views}
+
+The project defines five views:
+
+\begin{itemize}
+    \item \texttt{vw\_child\_dashboard}: combines child profile, family, parent name,
+    coin balance, and task counts.
+    \item \texttt{vw\_task\_completion\_summary}: weekly task totals, approvals,
+    rejection counts, approval rate, and coins earned.
+    \item \texttt{vw\_app\_usage\_daily}: app usage compared with configured daily limits.
+    \item \texttt{vw\_family\_activity}: family-level activity summary.
+    \item \texttt{vw\_active\_task\_queue}: tasks that are scheduled or submitted and
+    require attention.
+\end{itemize}
+
+\section{Sample Queries}
+
+The file \texttt{sql/queries.sql} contains 12 demonstration queries. These cover the
+minimum requirement of 10 queries and demonstrate multiple SQL techniques.
+
+\begin{enumerate}
+    \item Child dashboard query: joins view data to show child, parent, reward, and open task metrics.
+    \item Aggregation query: ranks children by approved tasks and earned coins.
+    \item Date grouping query: calculates weekly approval rate across the system.
+    \item Subquery query: finds children whose coin balance is above the average.
+    \item \texttt{HAVING} query: finds families with at least two children and more than ten tasks.
+    \item Window function query: compares each app usage row to the child-app average.
+    \item Anti-join query: finds children with no approved tasks.
+    \item Recursive CTE query: traces customized task templates through parent-template chains.
+    \item Audit query: detects app usage above configured daily limits.
+    \item Pareto-style distribution query: shows top children by approved task activity.
+    \item JSONB query: extracts avatar state and seeded metadata from JSONB columns.
+    \item Operational queue query: uses the active task queue view for parent review.
+\end{enumerate}
+
+\begin{lstlisting}[style=sqlstyle,caption={Example recursive CTE from queries.sql}]
+WITH RECURSIVE template_chain AS (
+    SELECT id, parent_template_id, child_id, title, 1 AS depth, title::text AS path
+    FROM task_templates
+    WHERE parent_template_id IS NULL
+
+    UNION ALL
+
+    SELECT tt.id, tt.parent_template_id, tt.child_id, tt.title,
+           tc.depth + 1, tc.path || ' -> ' || tt.title
+    FROM task_templates tt
+    JOIN template_chain tc ON tc.id = tt.parent_template_id
+)
+SELECT depth, path, id AS template_id
+FROM template_chain
+WHERE depth > 1;
+\end{lstlisting}
+
+\section{Seed Data Audit}
+
+The seed data is stored in \texttt{sql/seed.sql}. It uses realistic Central Asian and
+Kyrgyz/CIS-style names, plausible email domains, application usage behavior, task
+completion statuses, and multilingual AI message text. Data was generated for testing
+and demonstration; it does not contain real personal data.
+
+\subsection{Row Counts}
+
+After running the scripts on a fresh PostgreSQL database, the following row counts were
+confirmed:
+
+\begin{longtable}{lr}
+\toprule
+\textbf{Table} & \textbf{Rows} \\
+\midrule
+\endhead
+\texttt{profiles} & 60 \\
+\texttt{families} & 50 \\
+\texttt{children} & 70 \\
+\texttt{task\_templates} & 140 \\
+\texttt{task\_instances} & 320 \\
+\texttt{task\_reviews} & 273 \\
+\texttt{child\_app\_usage} & 360 \\
+\texttt{coin\_ledger\_entries} & 257 \\
+\texttt{ai\_messages} & 180 \\
+\texttt{vw\_child\_dashboard} & 70 \\
+\bottomrule
+\end{longtable}
+
+\subsection{Sample Primary Entity Rows}
+
+Examples of seeded profiles include Aigerim Sultanova, Nurlan Bekov, Elena Petrova,
+Bakyt Asanov, and Cholpon Mamatova. Example children include Aidana, Daniel, Aliya,
+Umar, and Diana. Example apps include YouTube Kids, Roblox, Brawl Stars, and
+Minecraft. Example task catalog entries include Complete Duolingo, Walk 5,000 Steps,
+Logical Puzzle, and Chess Lesson.
+
+\subsection{Data Sources and Distribution Patterns}
+
+The data was AI-assisted and manually reviewed for plausibility. Names, email domains,
+timestamps, and statuses were chosen to look realistic for a Kyrgyz/Central Asian
+family application. Activity is intentionally non-uniform: task statuses are mostly
+approved, with smaller submitted, scheduled, and rejected groups. App usage includes
+ordinary days and over-limit edge cases. Some optional fields are null, such as child
+claiming details for children who are not linked to a separate child login profile.
+
+\section{Index Strategy}
+
+The index strategy supports the most common access paths:
+
+\begin{itemize}
+    \item \texttt{idx\_profiles\_email}: case-insensitive lookup of user profiles by email.
+    \item \texttt{idx\_children\_family\_id}: fast lookup of children in a family.
+    \item \texttt{idx\_task\_templates\_child\_status}: active template lookup per child.
+    \item \texttt{idx\_task\_templates\_parent\_template\_id}: recursive parent-template traversal.
+    \item \texttt{idx\_task\_instances\_child\_due\_status}: child dashboard and task queue filtering.
+    \item \texttt{idx\_task\_instances\_template\_due}: task instance uniqueness and due-date lookup.
+    \item \texttt{idx\_task\_reviews\_instance\_created}: review history per task instance.
+    \item \texttt{idx\_child\_app\_usage\_child\_date}: child usage history by date.
+    \item \texttt{idx\_child\_app\_usage\_app\_date}: app-level usage analysis by date.
+    \item \texttt{idx\_app\_time\_grants\_child\_status}: active grants per child.
+    \item \texttt{idx\_coin\_ledger\_entries\_child\_created}: ledger balance and history lookup.
+    \item \texttt{idx\_ai\_conversations\_family\_updated}: recent conversations for a family.
+    \item \texttt{idx\_ai\_messages\_conversation\_created}: chronological messages in a conversation.
+\end{itemize}
+
+\section{Security Model}
+
+The security model is implemented in \texttt{sql/roles.sql}. Four database roles are
+defined:
+
+\begin{itemize}
+    \item \texttt{dbms\_admin}: full read/write/delete access to all tables in the public schema.
+    \item \texttt{dbms\_parent\_app}: reads family, child, task, app, ledger, avatar, AI, and view data;
+    can insert or update task instances, app usage, app time grants, and AI records.
+    \item \texttt{dbms\_child\_app}: reads child-facing data such as tasks, apps, grants,
+    avatar inventory, ledger entries, dashboard, and active task queue; can update
+    child-submitted task and app usage records.
+    \item \texttt{dbms\_analyst}: read-only access to analytical views and no write privileges.
+\end{itemize}
+
+This role separation follows least privilege. Parent and child application roles do not
+receive unrestricted table deletion privileges, while analyst access is limited to views
+that summarize data.
+
+\section{Transaction Demonstration}
+
+The transaction script models approval of a submitted task. It locks a submitted task,
+checks the current child coin balance, updates the task status, inserts a review row,
+adds a coin ledger entry, updates child progress fields, and creates an app-time grant.
+The whole operation is wrapped in \texttt{BEGIN} and \texttt{COMMIT}. If no submitted
+task exists, the script raises an exception and the transaction is rolled back.
+
+\begin{lstlisting}[style=sqlstyle,caption={Transaction scenario summary}]
+BEGIN;
+-- Find one submitted task FOR UPDATE.
+-- Approve task.
+-- Insert task review.
+-- Insert coin ledger entry.
+-- Update child XP and task completion count.
+-- Insert app-time reward grant.
+COMMIT;
+\end{lstlisting}
+
+\section{Backup and Restore Verification}
+
+The SQL scripts were tested on a fresh PostgreSQL database in this order:
+
+\begin{lstlisting}[style=sqlstyle]
+\i sql/schema.sql
+\i sql/constraints.sql
+\i sql/indexes.sql
+\i sql/seed.sql
+\i sql/views.sql
+\i sql/roles.sql
+\i sql/queries.sql
+\i sql/transactions.sql
+\end{lstlisting}
+
+A \texttt{pg\_dump} restore was also tested successfully. The restored database
+contained 70 children, 320 task instances, and 70 rows in \texttt{vw\_child\_dashboard}.
+No PostgreSQL extensions are required.
+
+\section{Reflection}
+
+The hardest part of the project was balancing a realistic application domain with a
+clean normalized design. A simple reward tracker can quickly become denormalized if
+task templates, task occurrences, reviews, coin balances, and app rewards are stored
+in one large table. Separating these concepts made the schema larger, but it improved
+data integrity and made the SQL queries more meaningful.
+
+Another challenge was creating seed data that is large enough for analysis while still
+looking realistic. The final seed script includes primary entity rows, hundreds of event
+rows, task reviews, app usage records, and ledger entries. In a future version, I would
+add row-level security policies so each parent can only access their own family data.
+I would also add audit triggers for sensitive updates such as changing task rewards,
+manual balance adjustments, and closing AI conversations.
+
+The current limitations are that the database does not include real authentication
+tables, does not implement row-level security, and does not include a production-grade
+notification system. These were outside the scope of the database-focused final
+project, but they would be important for a real deployed application.
+
+\appendix
+\section{AI Usage Appendix}
+
+AI assistance was used to help generate and refine SQL scripts and this report. The
+work was reviewed and tested by the student before submission.
+
+\subsection*{Prompts Used}
+
+\begin{itemize}
+    \item ``Read the DBMS Final Project Info PDF carefully and understand all project requirements. Based on that PDF, generate only the files that are required for the DBMS final project.''
+    \item ``Do not write migrations and it should not be as safini and public; it should be clean SQL without schema prefix.''
+    \item ``Run and check whether it works.''
+    \item ``Create LaTeX file with this information: my name is Asylbek, Project name Safini, for DBMS course (COMP 2006 N), with today's date.''
+\end{itemize}
+
+\subsection*{Declaration}
+
+I, Asylbek, reviewed the AI-assisted output, tested the SQL scripts, and take
+responsibility for the final submitted project.
+
+\end{document}
